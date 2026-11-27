@@ -187,8 +187,8 @@ export function createStore(db) {
 
   function createDraft(input) {
     const timestamp = now();
-    const info = db.prepare(`INSERT INTO drafts(post_id,title,markdown,summary,images_json,editor_type,type,tag,status,created_at,updated_at)
-      VALUES(@postId,@title,@markdown,@summary,@imagesJson,@editorType,@type,@tag,@status,@createdAt,@updatedAt)`).run({
+    const info = db.prepare(`INSERT INTO drafts(post_id,title,markdown,summary,images_json,editor_type,type,tag,server_id,status,created_at,updated_at)
+      VALUES(@postId,@title,@markdown,@summary,@imagesJson,@editorType,@type,@tag,@serverId,@status,@createdAt,@updatedAt)`).run({
       postId: input.postId ?? null,
       title: input.title ?? '',
       markdown: input.markdown ?? '',
@@ -197,6 +197,7 @@ export function createStore(db) {
       editorType: input.editorType ?? 1,
       type: input.type ?? 4,
       tag: input.tag ?? '2',
+      serverId: input.serverId ?? 0,
       status: input.status ?? 'DRAFT',
       createdAt: timestamp,
       updatedAt: timestamp,

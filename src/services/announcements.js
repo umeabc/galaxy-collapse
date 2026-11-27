@@ -1,7 +1,7 @@
 import { AppError, dateKeyOf, truncate } from '../util.js';
 import { blocksToMarkdown, imagesFromMarkdown, markdownToBlocks, summaryFromMarkdown } from '../convert/markdown.js';
 import { htmlToBlocks } from '../announcements/html.js';
-import { TAG_LABELS, fetchAnnouncementSource } from '../announcements/sources.js';
+import { ANNOUNCEMENT_SOURCES, TAG_LABELS, fetchAnnouncementSource } from '../announcements/sources.js';
 import { translateAnnouncement, limitAnnouncementMarkdown } from '../announcements/translate.js';
 
 function resolveImages(blocks, baseUrl) {
@@ -242,6 +242,7 @@ export class AnnouncementService {
         editorType: 1,
         type: 2,
         tag: String([2, 3, 4].includes(Number(item.tag)) ? Number(item.tag) : 2),
+        serverId: ANNOUNCEMENT_SOURCES[source.key]?.serverId || 0,
         status: autoApprove ? 'APPROVED' : 'DRAFT',
       });
       this.store.setDraftStatus(draft.id, autoApprove ? 'APPROVED' : 'DRAFT', {

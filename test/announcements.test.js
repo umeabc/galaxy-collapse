@@ -140,6 +140,7 @@ test('公告服务：升序选择上限、去重、国服跳过 AI、type/tag/�
   assert.equal(draft.title, '【国服】更新');
   assert.equal(draft.type, 2);
   assert.equal(draft.tag, '2');
+  assert.equal(draft.server_id, 16);
   assert.equal(draft.status, 'QUEUED');
   assert.match(draft.markdown, /https:\/\/bluearchive-cn.com\/a.png/);
   assert.match(draft.markdown, /来源/);
@@ -161,6 +162,7 @@ test('公告服务：翻译失败不落 post/draft，下一轮重试；相对图
   assert.equal(draft.title, '【日服】译题');
   assert.equal(draft.status, 'APPROVED');
   assert.equal(draft.tag, '3');
+  assert.equal(draft.server_id, 15);
   assert.match(draft.markdown, /https:\/\/bluearchive.jp\/image.png/);
   assert.match(draft.markdown, /本文由 AI 翻译整理/);
 });

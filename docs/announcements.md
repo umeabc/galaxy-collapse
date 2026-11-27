@@ -26,6 +26,7 @@
 ## 发布
 
 - 草稿固定 `type=2`（公告），`tag` 为 2/3/4（更新/活动/情报），标题前缀 `【日服】`/`【国际服】`/`【国服】`。
+- 区服 `server_id`：日服 `15`、国服 `16`、国际服 `17`（GameKee `GET /v1/gameServer/list?game_id=829` 实测）；发布 payload 从草稿 `server_id` 读取，不再固定为 0。
 - 官方公告默认自动通过（`announcementAutoApprove`）；`autoPublish=true` 时自动入队。
 - 发布成功返回 `https://www.gamekee.com/ba/{id}.html`；公告页/草稿页均提供链接。
 - 图片上传：GameKee `getObsCredential` 返回腾讯 COS 临时凭证时使用 COS V5（`cdnimg-v2.gamekee.com`）；旧华为 OBS 凭证使用 `cdnimg02.gamekee.com`。

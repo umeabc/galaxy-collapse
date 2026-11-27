@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (
@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS drafts (
   images_json TEXT NOT NULL DEFAULT '[]',
   editor_type INTEGER NOT NULL DEFAULT 1,
   type INTEGER NOT NULL DEFAULT 4,
+  server_id INTEGER NOT NULL DEFAULT 0,
   tag TEXT NOT NULL DEFAULT '2',
   status TEXT NOT NULL DEFAULT 'DRAFT',
   review_json TEXT,
@@ -138,12 +139,12 @@ export function openDatabase(dbPath) {
 }
 
 function migrate(db) {
-  const current = db.pragma('user_version', { simple: true });
-  if (current >= SCHEMA_VERSION) {
-    db.exec(SCHEMA); // 幂等：补齐因旧库/手工操作缺失的表
-    return;
+  db.exec(SCHEMA); // 幂等：补齐缺失的表
+  // v4：草稿增加 server_id（公告区服）；旧库需要 ALTER。
+  const columns = db.prepare('PRAGMA table_info(drafts)').all();
+  if (!columns.some(column => column.name === 'server_id')) {
+    db.exec('ALTER TABLE drafts ADD COLUMN server_id INTEGER NOT NULL DEFAULT 0');
   }
-  db.exec(SCHEMA);
   db.pragma(`user_version = ${SCHEMA_VERSION}`);
 }
 

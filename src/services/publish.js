@@ -181,6 +181,7 @@ export class PublishService {
       editorType: draft.editor_type,
       type: draft.type,
       tag: draft.tag,
+      serverId: draft.server_id || 0,
       gameId: snapshot.gamekeeGameId,
     });
 

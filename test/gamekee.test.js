@@ -17,6 +17,7 @@ test('文章 payload：富文本模式走 content_json，HTML 模式走 content'
   assert.equal(rich.tag, '2');
 
   const html = buildArticlePayload({ title: 'T', content: '<p>x</p>', editorType: 0 });
+  assert.equal(buildArticlePayload({ title: 'T', serverId: 15 }).server_id, 15);
   assert.equal(html.content, '<p>x</p>');
   assert.equal(html.content_json, '');
 });

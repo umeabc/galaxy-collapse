@@ -27,6 +27,7 @@ export function buildArticlePayload({
   editorType = 1,
   type = 4,
   tag = '2',
+  serverId = 0,
   gameId = '829',
 }) {
   const gameIdValue = /^\d+$/.test(String(gameId)) ? Number(gameId) : String(gameId);
@@ -42,7 +43,7 @@ export function buildArticlePayload({
     tag: String(tag),
     game: { game_id: gameIdValue },
     seo: { title: '', key: '', desc: '' },
-    server_id: 0,
+    server_id: Number(serverId) || 0,
     content_type: 0,
     is_admin: 0,
     force_release: false,

@@ -4,9 +4,9 @@ import { AppError, dateKeyOf, truncate } from '../util.js';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 export const ANNOUNCEMENT_SOURCES = {
-  jp: { key: 'jp', label: '日服', home: 'https://bluearchive.jp/news/newsJump', tag: 4, tagName: '情报' },
-  global: { key: 'global', label: '国际服', home: 'https://forum.nexon.com/bluearchiveTW/board_list?board=3352', tag: 2, tagName: '更新' },
-  cn: { key: 'cn', label: '国服', home: 'https://bluearchive-cn.com', tag: 4, tagName: '情报' },
+  jp: { key: 'jp', label: '日服', home: 'https://bluearchive.jp/news/newsJump', tag: 4, tagName: '情报', serverId: 15 },
+  global: { key: 'global', label: '国际服', home: 'https://forum.nexon.com/bluearchiveTW/board_list?board=3352', tag: 2, tagName: '更新', serverId: 17 },
+  cn: { key: 'cn', label: '国服', home: 'https://bluearchive-cn.com', tag: 4, tagName: '情报', serverId: 16 },
 };
 
 export const TAG_LABELS = { 2: '更新', 3: '活动', 4: '情报' };
