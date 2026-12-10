@@ -54,7 +54,7 @@ function cleanLine(text) {
 /**
  * @returns {{blocks: object[], truncated: boolean, imageCount: number, textLength: number}}
  */
-export function htmlToBlocks(html, { maxImages = 30, maxChars = 30000 } = {}) {
+export function htmlToBlocks(html, { maxImages = Number.POSITIVE_INFINITY, maxChars = Number.POSITIVE_INFINITY } = {}) {
   let source = String(html ?? '');
   source = source
     .replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (match, attributes, content) => {

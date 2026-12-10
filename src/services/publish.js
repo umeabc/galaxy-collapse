@@ -7,7 +7,6 @@ import { editorCdnUrl, CosUploader, ObsUploader, parseImageSize } from '../gamek
 import { checkSchedule } from './schedule.js';
 
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
-const MAX_IMAGES = 30;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function refererFor(url) {
@@ -75,13 +74,11 @@ export class PublishService {
     return buffer;
   }
 
-  /** @returns {Promise<Map<string,{cdnUrl:string,width:number,height:number}>>} */
+  /** @returns {Promise<{map: Map<string,{cdnUrl:string,width:number,height:number}>, skipped: string[]}>} */
   async ensureMedia(urls, gamekee, proxy = '') {
     const map = new Map();
-    if (!urls.length) return map;
-    if (urls.length > MAX_IMAGES) {
-      throw new AppError(`草稿包含 ${urls.length} 张图片，超过 ${MAX_IMAGES} 张上限`, { code: 'TOO_MANY_IMAGES', status: 400 });
-    }
+    const skipped = [];
+    if (!urls.length) return { map, skipped };
     const uid = gamekee.cookieStore.get('www.gamekee.com', 'userUid');
     if (!uid) throw new AppError('GameKee cookie 缺少 userUid', { code: 'AUTH_REQUIRED', status: 401 });
 
@@ -94,19 +91,36 @@ export class PublishService {
     if (credentials?.provider === 'obs') uploader.override = credentials;
 
     const resolved = await mapLimit(urls, 2, async url => {
-      const cached = this.store.getMedia(url);
-      if (cached) return { url, cdnUrl: editorCdnUrl(cached.cdn_url), width: cached.width, height: cached.height, cached: true };
-      const buffer = await this.downloadImage(url, proxy);
-      const size = parseImageSize(buffer);
-      if (!size) throw new AppError('无法识别图片格式/尺寸', { code: 'IMAGE_UNSUPPORTED', status: 415 });
-      const ext = size.format === 'jpeg' ? 'jpg' : size.format;
-      const uploaded = await uploader.upload(buffer, { uid, ext, width: size.width, height: size.height });
-      this.store.putMedia({ sourceUrl: url, cdnUrl: uploaded.url, width: size.width, height: size.height, bytes: uploaded.bytes });
-      return { url, cdnUrl: editorCdnUrl(uploaded.url), width: size.width, height: size.height, cached: false };
+      try {
+        const cached = this.store.getMedia(url);
+        if (cached) return { url, cdnUrl: editorCdnUrl(cached.cdn_url), width: cached.width, height: cached.height, cached: true };
+        const buffer = await this.downloadImage(url, proxy);
+        const size = parseImageSize(buffer);
+        if (!size) throw new AppError('无法识别图片格式/尺寸', { code: 'IMAGE_UNSUPPORTED', status: 415 });
+        const ext = size.format === 'jpeg' ? 'jpg' : size.format;
+        const uploaded = await uploader.upload(buffer, { uid, ext, width: size.width, height: size.height });
+        this.store.putMedia({ sourceUrl: url, cdnUrl: uploaded.url, width: size.width, height: size.height, bytes: uploaded.bytes });
+        return { url, cdnUrl: editorCdnUrl(uploaded.url), width: size.width, height: size.height, cached: false };
+      } catch (error) {
+        if (error?.code === 'IMAGE_TOO_LARGE') {
+          skipped.push(url);
+          this.log?.write?.({
+            level: 'warn',
+            scope: 'publish',
+            event: 'publish.image_skipped',
+            message: '图片超过 30MB，已跳过该图继续发布',
+            details: { url },
+          });
+          return null;
+        }
+        throw error;
+      }
     });
 
-    for (const entry of resolved) map.set(entry.url, { cdnUrl: entry.cdnUrl, width: entry.width, height: entry.height });
-    return map;
+    for (const entry of resolved) {
+      if (entry) map.set(entry.url, { cdnUrl: entry.cdnUrl, width: entry.width, height: entry.height });
+    }
+    return { map, skipped };
   }
 
   /** 供预览使用：不下载、不上传；B 站图片走本服务代理以绕过防盗链。 */
@@ -122,8 +136,17 @@ export class PublishService {
 
   async buildContent(draft, gamekee) {
     const urls = imagesFromMarkdown(draft.markdown);
-    const imageMap = await this.ensureMedia(urls, gamekee, Number(draft.type) === 2 ? this.settings.getSnapshot().announcementProxy : '');
-    const slate = buildSlate(draft.markdown, { imageMap });
+    const { map: imageMap, skipped } = await this.ensureMedia(urls, gamekee, Number(draft.type) === 2 ? this.settings.getSnapshot().announcementProxy : '');
+    // 超 30MB 的图片不进入正文，但其余图片/内容完整发布。
+    let markdown = draft.markdown;
+    if (skipped.length) {
+      const skippedSet = new Set(skipped);
+      markdown = markdown.split(/\r?\n/).filter(line => {
+        const match = line.trim().match(/^!\[[^\]]*\]\(([^)\s]+)\)$/);
+        return !match || !skippedSet.has(match[1]);
+      }).join('\n');
+    }
+    const slate = buildSlate(markdown, { imageMap });
     if (slate.missingImages.length) {
       throw new AppError('部分图片无法转换到 GameKee CDN', {
         code: 'IMAGE_RESOLVE_FAILED',
@@ -131,9 +154,9 @@ export class PublishService {
         details: { missing: slate.missingImages.slice(0, 5) },
       });
     }
-    const html = draft.editor_type === 0 ? buildHtml(draft.markdown, { imageMap }) : null;
+    const html = draft.editor_type === 0 ? buildHtml(markdown, { imageMap }) : null;
     const cdnUrls = [...imageMap.values()].map(entry => entry.cdnUrl);
-    return { slate, html, cdnUrls };
+    return { slate, html, cdnUrls, skipped, markdown };
   }
 
   async publishDraft(draftId, { mode = 'new', contentId = null, force = false, actor = 'manual' } = {}) {

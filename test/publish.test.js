@@ -141,3 +141,30 @@ test('发布：缺少 GameKee cookie 时拒绝并给出 AUTH_REQUIRED', async ()
     error => error.code === 'AUTH_REQUIRED' && error.status === 401,
   );
 });
+
+test('发布：超过 30MB 的单张图片跳过，其余图片与正文继续发布', async () => {
+  const services = makeServices({ settings: { publishWindowStart: '00:00', publishWindowEnd: '23:59' } });
+  const capture = [];
+  const draft = services.store.createDraft({
+    title: '大图跳过测试',
+    markdown: '正文\n\n![](https://i0.hdslb.com/normal.png)\n\n![](https://i0.hdslb.com/huge.png)',
+    summary: '正文',
+    images: ['https://i0.hdslb.com/normal.png', 'https://i0.hdslb.com/huge.png'],
+    type: 4,
+    tag: '2',
+    status: 'APPROVED',
+  });
+  services.publish.gamekeeFactory = () => fakeGamekee(capture);
+  services.publish.fetchImpl = mockFetch(capture);
+  services.publish.downloadImage = async url => {
+    if (url.includes('huge')) throw Object.assign(new Error('big'), { code: 'IMAGE_TOO_LARGE' });
+    return pngBuffer();
+  };
+  const result = await services.publish.publishDraft(draft.id, { force: true });
+  assert.equal(result.contentId, '12345');
+  const add = capture.find(item => item.mode === 'add');
+  const nodes = JSON.parse(add.payload.content_json);
+  const images = nodes.flatMap(node => node.children ?? []).filter(child => child.type === 'image');
+  assert.equal(images.length, 1);
+  assert.ok(!JSON.stringify(nodes).includes('huge'));
+});

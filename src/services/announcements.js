@@ -2,7 +2,7 @@ import { AppError, dateKeyOf, truncate } from '../util.js';
 import { blocksToMarkdown, imagesFromMarkdown, markdownToBlocks, summaryFromMarkdown } from '../convert/markdown.js';
 import { htmlToBlocks } from '../announcements/html.js';
 import { ANNOUNCEMENT_SOURCES, TAG_LABELS, fetchAnnouncementSource } from '../announcements/sources.js';
-import { translateAnnouncement, limitAnnouncementMarkdown } from '../announcements/translate.js';
+import { translateAnnouncement } from '../announcements/translate.js';
 
 function resolveImages(blocks, baseUrl) {
   for (const block of blocks) {
@@ -175,7 +175,7 @@ export class AnnouncementService {
   }
 
   async _createDraft(source, item, snapshot) {
-    const parsed = htmlToBlocks(item.html, { maxImages: 30, maxChars: 30000 });
+    const parsed = htmlToBlocks(item.html);
     const blocks = resolveImages(parsed.blocks, item.url);
     if (!blocks.length) throw new AppError('公告正文为空', { code: 'ANNOUNCEMENT_EMPTY' });
 
@@ -202,8 +202,6 @@ export class AnnouncementService {
       translated = true;
     }
 
-    const limited = limitAnnouncementMarkdown(markdown);
-    markdown = limited.markdown;
     const prefix = `【${source.label}】`;
     if (!title.startsWith(prefix)) title = `${prefix}${title}`;
     title = truncate(title, snapshot.maxTitleLength);
@@ -214,7 +212,6 @@ export class AnnouncementService {
       '',
       `来源：[${source.label}官方公告](${item.url})`,
       translated ? '> 本文由 AI 翻译整理，内容以官方原文为准。' : '',
-      parsed.truncated ? '> 公告内容较长，部分内容/图片已省略，请查看原文。' : '',
     ].filter(line => line !== null).join('\n');
     markdown = `${markdown.trim()}\n${footer}`.trim();
 
@@ -264,7 +261,7 @@ export class AnnouncementService {
       scope: 'sync',
       event: 'announcement.draft_created',
       message: `公告草稿 #${draft.id}：${title}`,
-      details: { source: source.key, externalId: item.externalId, tag: item.tag, translated, truncated: parsed.truncated },
+      details: { source: source.key, externalId: item.externalId, tag: item.tag, translated },
     });
 
     if (autoApprove && snapshot.autoPublish) {

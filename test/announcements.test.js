@@ -14,12 +14,14 @@ const json = value => new Response(JSON.stringify(value), { headers: { 'content-
 const today = Date.parse('2026-11-17T00:00:00+08:00');
 const options = { todayKey: '2026-11-17', timeZone: 'Asia/Shanghai' };
 
-test('公告长度：超长正文保留上限与 30 张图片并注明截断', () => {
-  const result = limitAnnouncementMarkdown('文'.repeat(40000) + Array.from({ length: 35 }, (_, n) => `\n![](https://img.example/${n}.png)`).join(''));
-  assert.equal(result.truncated, true);
-  assert.equal((result.markdown.match(/!\[\]/g) || []).length, 30);
-  assert.ok(result.markdown.length < 33000);
-  assert.match(result.markdown, /已截断/);
+test('公告长度：不再截断正文或图片', () => {
+  const markdown = '文'.repeat(40000) + Array.from({ length: 35 }, (_, n) => `
+![](https://img.example/${n}.png)`).join('');
+  const result = limitAnnouncementMarkdown(markdown);
+  assert.equal(result.truncated, false);
+  assert.equal(result.markdown, markdown);
+  assert.equal((result.markdown.match(/!\[\]/g) || []).length, 35);
+  assert.doesNotMatch(result.markdown, /已截断/);
 });
 
 test('公告发布：真实 CookieSource 无 OBS 参数 → COS → type=2 与发布链接', async t => {

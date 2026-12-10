@@ -1,13 +1,12 @@
 import { AppError, truncate } from '../util.js';
 import { imagesFromMarkdown } from '../convert/markdown.js';
 
-export function limitAnnouncementMarkdown(markdown, { maxChars = 30000, maxImages = 30 } = {}) {
-  const images = imagesFromMarkdown(markdown).slice(0, maxImages);
-  let text = String(markdown).replace(/!\[[^\]]*\]\(([^)\s]+)\)/g, '');
-  const truncated = text.length > maxChars || imagesFromMarkdown(markdown).length > maxImages;
-  if (!truncated) return { markdown: String(markdown), truncated: false };
-  text = text.slice(0, maxChars);
-  return { markdown: `${text.trim()}\n\n${images.map(url => `![](${url})`).join('\n')}\n\n（内容过长，已截断，完整内容请查看原文。）`, truncated: true };
+/**
+ * 保留旧导出名：公告不再截断正文/图片。
+ * 需要限制长度时应在采集端处理，发布前不静默丢内容。
+ */
+export function limitAnnouncementMarkdown(markdown) {
+  return { markdown: String(markdown ?? ''), truncated: false };
 }
 
 export const DEFAULT_TRANSLATE_PROMPT = `你是《蔚蓝档案》官方公告的本地化译者。请把下面的公告翻译成简体中文。
@@ -75,11 +74,9 @@ export async function translateAnnouncement({
   model,
   timeoutMs = 120000,
   fetchImpl = globalThis.fetch,
-  maxChars = 30000,
 }) {
   if (!baseUrl) throw new AppError('需要配置 AI Base URL 才能翻译公告', { code: 'AI_NOT_CONFIGURED', status: 400 });
-  const limited = limitAnnouncementMarkdown(markdown || '', { maxChars });
-  const input = limited.markdown;
+  const input = String(markdown || '');
   const userPrompt = renderTranslatePrompt(prompt, {
     source: sourceLabel || '',
     title: title || '',
@@ -131,6 +128,6 @@ export async function translateAnnouncement({
   return {
     title: parsed.title.trim(),
     markdown: translatedMarkdown,
-    truncated: limited.truncated,
+    truncated: false,
   };
 }
