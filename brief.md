@@ -160,6 +160,7 @@ docs/             接口逆向与专题说明
 ## 8. 安全与合规边界
 
 - 默认只监听 `127.0.0.1`；改变状态的 API 校验同源 `Origin`，额外来源白名单来自配置。
+- 同源判断使用浏览器 `Origin` 的 host（含显式端口）对比 Express 的 `req.get('host')`。反向代理若使用 `proxy_set_header Host $host`，会丢失非默认端口（例如 `:4007`），导致浏览器模块脚本、上传和保存全部被误判为跨源。应改为 `proxy_set_header Host $http_host`；无法修改反代时可在 `.env` 的 `ALLOWED_ORIGINS` 添加完整来源并重启。当前部署实例已为 `https://106.53.209.171:4007` 配置该白名单。
 - 工作台具备文章写权限，不应直接暴露公网；放在反向代理后也需访问控制。
 - Cookie、token、AI key 不回显或写日志；上传与上游错误不回传临时凭证或对象存储内网地址。
 - 图片代理仅允许明确白名单域，拒绝账号密码、非 HTTP(S)、异常端口和 30 MiB 以上内容；不转发 Cookie，不跟随跳转。直接输出图片只接受识别出的图片类型并设置 `nosniff`。
@@ -199,6 +200,7 @@ node --test test/*.test.js
 - systemd 服务名 `galaxy-collapse.service`，工作目录为应用目录，使用系统中的 Node 20+ 启动 `src/server.js`。
 - 服务端口 `9032`（局域网实例），`/api/health` 返回 `{"status":"ok"}`。
 - 生产配置和 Cookie 保存在目标主机，不进入 Git 或本仓库。不要把 `.deploy` 中的部署辅助凭证或日志内容输出到仓库和文档。
+- 2026-12-21 反代排障记录：公网 `https://106.53.209.171:4007` 能打开静态页面，但反代传给应用的 Host 为不含端口的主机名，`/app.js` 返回 `403 FORBIDDEN_ORIGIN`。已在 `/opt/galaxy-collapse/app/.env` 增加 `ALLOWED_ORIGINS=https://106.53.209.171:4007` 并重启，随后通过反代验证首页、静态模块、图鉴/帖子只读打开，以及保存和上传接口的 Origin 校验均正常（未写入线上文章）。后续若反代端口或域名变化，需同步修改该白名单或修正反代 Host 头。
 
 推荐发布流程：
 

@@ -37,6 +37,7 @@ npm start
 | `DB_PATH` | `./data/galaxy.sqlite` | SQLite 数据文件 |
 | `DATA_DIR` | `./data` | 数据目录 |
 | `GAMEKEE_GAME_ID` / `GAMEKEE_GAME_ALIAS` | `829` / `ba` | GameKee 游戏参数 |
+| `ALLOWED_ORIGINS` | 空 | 额外允许的访问来源，多个用英文逗号分隔；反代改写 Host 时配置 |
 
 其余配置见 [.env.example](.env.example)。环境变量只提供启动默认值，WebUI「设置」保存在数据库中的配置优先。
 
@@ -129,6 +130,16 @@ curl -fsS http://127.0.0.1:3100/api/health
 ```
 
 如果通过反向代理访问，让应用监听仅本机或内网，再由 Nginx/Caddy 提供 HTTPS。这个工作台拥有写文章和上传图片的权限，**不要直接暴露到公网或不可信网络**；反向代理应限制来源，并保留同源校验和足够的上传大小限制（单图上限 30 MiB）。
+
+反向代理必须保留原始 Host（包括非默认端口），Nginx 示例：
+
+```nginx
+proxy_set_header Host $http_host;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+如果反代无法修改 Host（例如改成不带端口的域名），请在 `.env` 中设置完整访问来源，例如 `ALLOWED_ORIGINS=https://example.com:4007`，多个来源用逗号分隔并重启服务。否则浏览器会因 `Origin` 与后端 `Host` 不一致而收到 `403 FORBIDDEN_ORIGIN`：静态首页能显示，但 `/app.js` 被拒绝，整个界面无法操作。URL 内嵌 Basic Auth 密码时，`#`、`@`、`*` 等字符需要 URL 编码，或直接在浏览器登录框输入。
 
 ### 更新与回滚
 
