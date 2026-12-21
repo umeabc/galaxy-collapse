@@ -86,6 +86,68 @@ function listNode(items, ordered) {
   };
 }
 
+
+function tableCellInline(line, imageMap, missingImages, usedImages) {
+  const children = [];
+  const pattern = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+  let cursor = 0;
+  let match;
+  while ((match = pattern.exec(line))) {
+    if (match.index > cursor) children.push(...parseInlineRuns(line.slice(cursor, match.index)));
+    const url = match[2];
+    const resolved = resolveImage(imageMap, url);
+    if (resolved) {
+      usedImages.push(url);
+      children.push(run(''), imageNode(resolved), run(''));
+    } else {
+      missingImages.push(url);
+    }
+    cursor = pattern.lastIndex;
+  }
+  if (cursor < line.length) children.push(...parseInlineRuns(line.slice(cursor)));
+  return children.length ? children : [run('')];
+}
+
+function tableCellParagraphs(text, align, imageMap, missingImages, usedImages) {
+  const lines = String(text ?? '').split('\n');
+  if (!lines.length) lines.push('');
+  const textAlign = align === 'center' || align === 'right' ? align : 'start';
+  return lines.map(line => paragraph(tableCellInline(line, imageMap, missingImages, usedImages), { textAlign }));
+}
+
+/** GameKee 表格节点：table → table-row → table-cell → paragraph。 */
+function tableNode(block, imageMap, missingImages, usedImages) {
+  const rows = Array.isArray(block.rows) ? block.rows : [];
+  const columnCount = Math.max(1, ...rows.map(row =>
+    (row.cells || []).reduce((sum, cell) => sum + Math.max(1, Number(cell.colspan) || 1), 0)));
+  const baseWidth = Math.max(40, Math.floor(878 / columnCount));
+  const children = rows.map(row => ({
+    type: 'table-row',
+    children: (row.cells || []).map(cell => {
+      const colSpan = Math.max(1, Number(cell.colspan) || 1);
+      const rowSpan = Math.max(1, Number(cell.rowspan) || 1);
+      const align = ['left', 'center', 'right'].includes(cell.align) ? cell.align : 'left';
+      const node = {
+        type: 'table-cell',
+        width: `${colSpan > 1 ? baseWidth * colSpan : baseWidth}px`,
+        textAlign: align,
+        children: tableCellParagraphs(cell.text, align, imageMap, missingImages, usedImages),
+      };
+      if (cell.header) node.isHeader = true;
+      if (colSpan > 1) node.colSpan = colSpan;
+      if (rowSpan > 1) node.rowSpan = rowSpan;
+      return node;
+    }),
+  }));
+  return {
+    type: 'table',
+    key: randomKey(16),
+    width: '878px',
+    isAdaptive: true,
+    children,
+  };
+}
+
 function resolveImage(imageMap, url) {
   const entry = imageMap instanceof Map ? imageMap.get(url) : imageMap?.[url];
   if (!entry) return null;
@@ -130,6 +192,9 @@ export function buildSlate(markdown, { imageMap = new Map(), attribution = '' } 
         break;
       case 'divider':
         nodes.push({ type: 'divider', children: [{ text: '' }] });
+        break;
+      case 'table':
+        nodes.push(tableNode(block, imageMap, missingImages, usedImages));
         break;
       case 'link':
         nodes.push(paragraph([block.title ? { type: 'link', url: block.url, children: [run(block.title)] } : run(block.url)]));
@@ -189,6 +254,17 @@ export function buildHtml(markdown, { imageMap = new Map(), attribution = '' } =
       case 'divider':
         html.push('<hr>');
         break;
+      case 'table': {
+        const rows = (block.rows || []).map(row => `<tr>${(row.cells || []).map(cell => {
+          const tag = cell.header ? 'th' : 'td';
+          const attrs = [];
+          if ((Number(cell.colspan) || 1) > 1) attrs.push(`colspan="${Number(cell.colspan)}"`);
+          if ((Number(cell.rowspan) || 1) > 1) attrs.push(`rowspan="${Number(cell.rowspan)}"`);
+          return `<${tag}${attrs.length ? ` ${attrs.join(' ')}` : ''}>${inline(cell.text).replace(/\n/g, '<br>')}</${tag}>`;
+        }).join('')}</tr>`).join('');
+        html.push(`<table>${rows}</table>`);
+        break;
+      }
       case 'link':
         html.push(`<p><a href="${escapeHtml(block.url)}" target="_blank" rel="noopener">${escapeHtml(block.title || block.url)}</a></p>`);
         break;

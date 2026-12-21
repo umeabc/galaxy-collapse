@@ -5,9 +5,21 @@ import { ANNOUNCEMENT_SOURCES, TAG_LABELS, fetchAnnouncementSource } from '../an
 import { translateAnnouncement } from '../announcements/translate.js';
 
 function resolveImages(blocks, baseUrl) {
+  const resolve = value => {
+    try { return new URL(value, baseUrl).href; } catch { return value; }
+  };
   for (const block of blocks) {
-    if (block.type !== 'image' || !block.url) continue;
-    try { block.url = new URL(block.url, baseUrl).href; } catch { block.url = ''; }
+    if (block.type === 'image' && block.url) {
+      block.url = resolve(block.url);
+    }
+    if (block.type === 'table') {
+      for (const row of block.rows || []) {
+        for (const cell of row.cells || []) {
+          cell.text = String(cell.text || '').replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g,
+            (match, alt, url) => `![${alt}](${resolve(url)})`);
+        }
+      }
+    }
   }
   return blocks;
 }
@@ -112,7 +124,8 @@ export class AnnouncementService {
 
   async _syncSource(source, snapshot, todayKey, reason) {
     const fetchOptions = {
-      proxy: snapshot.announcementProxy,
+      // 国服直连；只有日服/国际服使用公告代理。
+      proxy: source.key === 'cn' ? '' : snapshot.announcementProxy,
       fetchImpl: this.fetchImpl,
       todayKey,
       timeZone: snapshot.timeZone || 'Asia/Shanghai',

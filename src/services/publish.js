@@ -136,15 +136,21 @@ export class PublishService {
 
   async buildContent(draft, gamekee) {
     const urls = imagesFromMarkdown(draft.markdown);
-    const { map: imageMap, skipped } = await this.ensureMedia(urls, gamekee, Number(draft.type) === 2 ? this.settings.getSnapshot().announcementProxy : '');
+    // 国服公告直连；日服/国际服才通过公告代理下载图片。
+    const useAnnouncementProxy = Number(draft.type) === 2 && !String(draft.source_key || '').startsWith('announcement:cn:');
+    const { map: imageMap, skipped } = await this.ensureMedia(urls, gamekee, useAnnouncementProxy ? this.settings.getSnapshot().announcementProxy : '');
     // 超 30MB 的图片不进入正文，但其余图片/内容完整发布。
     let markdown = draft.markdown;
-    if (skipped.length) {
-      const skippedSet = new Set(skipped);
-      markdown = markdown.split(/\r?\n/).filter(line => {
-        const match = line.trim().match(/^!\[[^\]]*\]\(([^)\s]+)\)$/);
-        return !match || !skippedSet.has(match[1]);
-      }).join('\n');
+    // 被跳过的图片可能位于普通段落，也可能位于表格单元格内；都从本次发布内容中移除。
+    for (const url of skipped) {
+      const marker = `](${url})`;
+      let end = markdown.indexOf(marker);
+      while (end >= 0) {
+        const start = markdown.lastIndexOf('![', end);
+        if (start < 0) break;
+        markdown = markdown.slice(0, start) + markdown.slice(end + marker.length);
+        end = markdown.indexOf(marker);
+      }
     }
     const slate = buildSlate(markdown, { imageMap });
     if (slate.missingImages.length) {

@@ -49,3 +49,12 @@
 - `POST /api/announcements/sync`（`{"source":"jp"|"global"|"cn"}` 可选）
 - `PATCH /api/announcements/sources/:key`（`{"enabled":true|false}`）
 - `POST /api/settings/test` `{"target":"proxy"}`
+
+
+## 表格
+
+公告 HTML 中的 `<table>` 会保留为真正的表格块，再生成 GameKee 编辑器的 `table → table-row → table-cell` 节点，而不是被压平成 `|` 文本。支持表头、对齐、`colspan`/`rowspan` 以及单元格内的图片；单元格图片同样会走图片上传与 30MB 跳过规则。
+
+## 国服代理
+
+国服官网抓取与国服公告图片下载均直连，不使用公告代理；日服/国际服才使用设置中的公告代理。

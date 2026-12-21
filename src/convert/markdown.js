@@ -1,6 +1,119 @@
 import { normalizeWhitespace } from '../util.js';
+import { parseHtmlTable } from '../announcements/html.js';
 
 /** 与站点无关的 blocks ⇄ Markdown（草稿编辑与预览都用 Markdown 作为可读载体）。 */
+
+
+function escapeHtmlTable(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+
+function tableCellHtml(value) {
+  // 保留 Markdown 图片语法，确保 imagesFromMarkdown 能收集表格单元格图片。
+  return escapeHtmlTable(value).replace(/\r?\n/g, '<br>');
+}
+
+function escapeTableCell(value) {
+  return String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, '<br>');
+}
+
+function tableIsSimple(block) {
+  const rows = Array.isArray(block?.rows) ? block.rows : [];
+  if (!rows.length) return false;
+  return rows.every(row => (row.cells || []).every(cell =>
+    (Number(cell.colspan) || 1) === 1 &&
+    (Number(cell.rowspan) || 1) === 1 &&
+    !String(cell.text ?? '').includes('\n')));
+}
+
+function tableToMarkdown(block) {
+  const rows = Array.isArray(block?.rows) ? block.rows : [];
+  if (!rows.length) return '';
+  if (tableIsSimple(block)) {
+    const width = Math.max(1, ...rows.map(row => (row.cells || []).length));
+    const cellLine = row => {
+      const cells = [...(row.cells || [])];
+      while (cells.length < width) cells.push({ text: '' });
+      return `| ${cells.map(cell => escapeTableCell(cell.text)).join(' | ')} |`;
+    };
+    const header = rows[0];
+    const alignLine = Array.from({ length: width }, (_, index) => {
+      const align = header.cells?.[index]?.align;
+      return align === 'center' ? ':---:' : align === 'right' ? '---:' : '---';
+    });
+    return [cellLine(header), `| ${alignLine.join(' | ')} |`, ...rows.slice(1).map(cellLine)].join('\n');
+  }
+  const htmlRows = rows.map(row => `<tr>${(row.cells || []).map(cell => {
+    const tag = cell.header ? 'th' : 'td';
+    const attrs = [];
+    if ((Number(cell.colspan) || 1) > 1) attrs.push(`colspan="${Number(cell.colspan)}"`);
+    if ((Number(cell.rowspan) || 1) > 1) attrs.push(`rowspan="${Number(cell.rowspan)}"`);
+    if (['left', 'center', 'right'].includes(cell.align)) attrs.push(`style="text-align:${cell.align}"`);
+    const body = tableCellHtml(cell.text);
+    return `<${tag}${attrs.length ? ` ${attrs.join(' ')}` : ''}>${body}</${tag}>`;
+  }).join('')}</tr>`).join('');
+  return `<table>${htmlRows}</table>`;
+}
+
+function splitTableRow(line) {
+  let value = String(line ?? '').trim();
+  if (value.startsWith('|')) value = value.slice(1);
+  if (value.endsWith('|')) value = value.slice(0, -1);
+  const cells = [];
+  let current = '';
+  let escaped = false;
+  for (const ch of value) {
+    if (escaped) {
+      current += ch;
+      escaped = false;
+    } else if (ch === '\\') {
+      escaped = true;
+    } else if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (escaped) current += '\\';
+  cells.push(current.trim());
+  return cells.map(cell => cell.replace(/<br\s*\/?>/gi, '\n'));
+}
+
+const TABLE_SEPARATOR = /^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$/;
+
+function parseGfmTable(lines, start) {
+  const headerCells = splitTableRow(lines[start]);
+  const separatorCells = splitTableRow(lines[start + 1]);
+  if (!headerCells.length || headerCells.length !== separatorCells.length) return null;
+  const align = separatorCells.map(cell => {
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    return 'left';
+  });
+  const makeRow = (cells, header) => {
+    const padded = [...cells];
+    while (padded.length < headerCells.length) padded.push('');
+    return { cells: padded.slice(0, headerCells.length).map((text, index) => ({ text, header, align: align[index] || 'left', colspan: 1, rowspan: 1 })) };
+  };
+  const rows = [makeRow(headerCells, true)];
+  let index = start + 2;
+  while (index < lines.length) {
+    const line = lines[index].trim();
+    if (!line || !line.includes('|') || TABLE_SEPARATOR.test(line)) break;
+    rows.push(makeRow(splitTableRow(line), false));
+    index += 1;
+  }
+  return { block: { type: 'table', rows }, nextIndex: index };
+}
 
 export function blocksToMarkdown(blocks = []) {
   const parts = [];
@@ -38,6 +151,9 @@ export function blocksToMarkdown(blocks = []) {
         break;
       case 'divider':
         parts.push('---');
+        break;
+      case 'table':
+        parts.push(tableToMarkdown(block));
         break;
       case 'text':
       default:
@@ -77,6 +193,25 @@ export function markdownToBlocks(markdown) {
       index += 1;
       blocks.push({ type: 'code', text: code.join('\n') });
       continue;
+    }
+    if (/^<table\b/i.test(trimmed)) {
+      const tableLines = [];
+      while (index < lines.length) {
+        tableLines.push(lines[index]);
+        index += 1;
+        if (/<\/table>/i.test(tableLines[tableLines.length - 1])) break;
+      }
+      const table = parseHtmlTable(tableLines.join('\n'));
+      if (table) blocks.push(table);
+      continue;
+    }
+    if (trimmed.includes('|') && index + 1 < lines.length && TABLE_SEPARATOR.test(lines[index + 1].trim())) {
+      const parsed = parseGfmTable(lines, index);
+      if (parsed) {
+        blocks.push(parsed.block);
+        index = parsed.nextIndex;
+        continue;
+      }
     }
     const heading = trimmed.match(HEADING);
     if (heading) {

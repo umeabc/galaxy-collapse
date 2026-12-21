@@ -116,7 +116,9 @@ export function createApiRouter({ store, settings, log, review, publish, queue, 
       throw new AppError('图片地址不合法', { code: 'INVALID_INPUT', status: 400 });
     }
     const host = target.hostname.toLowerCase();
-    const announcementImage = store.listAnnouncementDrafts({ limit: 200 }).some(draft => imagesFromMarkdown(draft.markdown).includes(target.href));
+    const announcementDraft = store.listAnnouncementDrafts({ limit: 200 }).find(draft => imagesFromMarkdown(draft.markdown).includes(target.href));
+    const announcementImage = Boolean(announcementDraft);
+    const cnAnnouncementImage = announcementImage && String(announcementDraft.source_key || '').startsWith('announcement:cn:');
     const allowed = announcementImage || ['hdslb.com', 'bilibili.com', 'gamekee.com'].some(domain => host === domain || host.endsWith(`.${domain}`));
     if (!/^https?:$/.test(target.protocol) || !allowed) {
       throw new AppError('不允许代理该域名的图片', { code: 'IMAGE_HOST_NOT_ALLOWED', status: 403 });
@@ -131,7 +133,7 @@ export function createApiRouter({ store, settings, log, review, publish, queue, 
         },
         redirect: 'error',
         signal: AbortSignal.timeout(20000),
-      }, announcementImage ? settings.getSnapshot().announcementProxy : '', publish.fetchImpl);
+      }, announcementImage && !cnAnnouncementImage ? settings.getSnapshot().announcementProxy : '', publish.fetchImpl);
     } catch {
       throw new AppError('图片代理请求失败', { code: 'IMAGE_PROXY_FAILED', status: 502 });
     }

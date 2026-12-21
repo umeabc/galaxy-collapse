@@ -43,6 +43,57 @@ function normalizeImageUrl(src) {
   return value;
 }
 
+
+/** 解析 HTML 表格为统一 table block（保留 colspan/rowspan、表头与对齐）。 */
+export function parseHtmlTable(tableHtml) {
+  const html = String(tableHtml || '');
+  const rows = [];
+  const rowRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  let rowMatch;
+  while ((rowMatch = rowRegex.exec(html))) {
+    const cells = [];
+    const cellRegex = /<(td|th)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+    let cellMatch;
+    while ((cellMatch = cellRegex.exec(rowMatch[1]))) {
+      const tag = cellMatch[1].toLowerCase();
+      const attrs = cellMatch[2] || '';
+      let cellSource = String(cellMatch[3] || '')
+        .replace(/<img\b[^>]*>/gi, tag => {
+          const src = normalizeImageUrl(attr(tag, 'src') || attr(tag, 'data-src'));
+          return src ? `\n![](${src})\n` : ' ';
+        })
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+        .replace(/<[^>]+>/g, '');
+      let text = cellSource;
+      text = decodeEntities(text)
+        .replace(/\u00a0/g, ' ')
+        .split(/\r?\n/)
+        .map(line => line.replace(/[ \t]+/g, ' ').trim())
+        .filter(Boolean)
+        .join('\n');
+      const style = attr(`x ${attrs}`, 'style');
+      const alignMatch = style.match(/text-align\s*:\s*(left|center|right)/i);
+      const align = alignMatch ? alignMatch[1].toLowerCase() : (attr(`x ${attrs}`, 'align') || '').toLowerCase();
+      cells.push({
+        text,
+        header: tag === 'th',
+        align: ['left', 'center', 'right'].includes(align) ? align : 'left',
+        colspan: Math.min(50, Math.max(1, Number.parseInt(attr(`x ${attrs}`, 'colspan'), 10) || 1)),
+        rowspan: Math.min(50, Math.max(1, Number.parseInt(attr(`x ${attrs}`, 'rowspan'), 10) || 1)),
+      });
+    }
+    if (cells.length) rows.push({ cells });
+  }
+  if (!rows.length) return null;
+  const hasHeader = rows.some(row => row.cells.some(cell => cell.header));
+  if (!hasHeader) {
+    // 没有 th 时，把第一行当表头更符合公告表格的常见排版。
+    for (const cell of rows[0].cells) cell.header = true;
+  }
+  return { type: 'table', rows };
+}
+
 function cleanLine(text) {
   return decodeEntities(text)
     .replace(/[\u200b\u2060\ufeff]/g, '')
@@ -65,6 +116,13 @@ export function htmlToBlocks(html, { maxImages = Number.POSITIVE_INFINITY, maxCh
     .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1>/gi, '*$2*')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<(script|style|noscript|iframe|object|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+
+  // 表格整体提取为 table block，避免被压平成文本。
+  const tables = [];
+  source = source.replace(/<table\b[\s\S]*?<\/table>/gi, match => {
+    tables.push(match);
+    return `\n@@TABLE_${tables.length - 1}@@\n`;
+  });
 
   // 图片先打标记，避免被 strip 阶段丢掉。
   source = source.replace(/<img\b[^>]*>/gi, tag => {
@@ -94,6 +152,13 @@ export function htmlToBlocks(html, { maxImages = Number.POSITIVE_INFINITY, maxCh
   for (const rawLine of source.split(/\r?\n/)) {
     const line = cleanLine(rawLine);
     if (!line) continue;
+
+    const tableMatch = line.match(/^@@TABLE_(\d+)@@$/);
+    if (tableMatch) {
+      const table = parseHtmlTable(tables[Number(tableMatch[1])]);
+      if (table) blocks.push(table);
+      continue;
+    }
 
     const imageMatch = line.match(/^@@IMG@@([\s\S]*?)@@$/);
     if (imageMatch) {

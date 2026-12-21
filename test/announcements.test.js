@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { fetchJpAnnouncements, fetchCnAnnouncements, fetchGlobalAnnouncements } from '../src/announcements/sources.js';
 import { htmlToBlocks } from '../src/announcements/html.js';
+import { blocksToMarkdown, markdownToBlocks, imagesFromMarkdown } from '../src/convert/markdown.js';
+import { buildSlate } from '../src/convert/slate.js';
 import { translateAnnouncement, limitAnnouncementMarkdown } from '../src/announcements/translate.js';
 import { CosUploader, signCosV5, publicUrl, editorCdnUrl } from '../src/gamekee/obs.js';
 import { GamekeeClient } from '../src/gamekee/client.js';
@@ -24,6 +26,38 @@ test('公告长度：不再截断正文或图片', () => {
   assert.doesNotMatch(result.markdown, /已截断/);
 });
 
+test('表格：HTML 表格保留为 table block，并能生成 GameKee 表格节点', () => {
+  const parsed = htmlToBlocks('<p>前</p><table><tr><th>家具</th><th>数量</th></tr><tr><td>桌椅</td><td>2</td></tr></table><p>后</p>');
+  assert.equal(parsed.blocks[1].type, 'table');
+  assert.equal(parsed.blocks[1].rows[0].cells[0].header, true);
+  const markdown = blocksToMarkdown(parsed.blocks);
+  assert.match(markdown, /^\| 家具 \| 数量 \|/m);
+  const roundtrip = markdownToBlocks(markdown);
+  assert.equal(roundtrip[1].rows[1].cells[1].text, '2');
+  const slate = buildSlate(markdown);
+  const table = slate.nodes.find(node => node.type === 'table');
+  assert.ok(table);
+  assert.equal(table.children.length, 2);
+  assert.equal(table.children[0].children[0].type, 'table-cell');
+  assert.equal(table.children[0].children[0].isHeader, true);
+  assert.equal(table.children[0].children[0].children[0].type, 'paragraph');
+});
+
+test('表格：跨列/单元格图片不丢失，复杂表格走 HTML Markdown', () => {
+  const parsed = htmlToBlocks('<table><tr><th>名称</th><th>图标</th></tr><tr><td colspan="2">合并</td></tr><tr><td>书架</td><td><img src="https://img.example/icon.png"></td></tr></table>');
+  const table = parsed.blocks[0];
+  assert.equal(table.rows[1].cells[0].colspan, 2);
+  assert.match(table.rows[2].cells[1].text, /!\[.*\]\(https:\/\/img\.example\/icon\.png\)/);
+  const markdown = blocksToMarkdown(parsed.blocks);
+  assert.match(markdown, /<table>/);
+  assert.deepEqual(imagesFromMarkdown(markdown), ['https://img.example/icon.png']);
+  const slate = buildSlate(markdown, { imageMap: new Map([['https://img.example/icon.png', { cdnUrl: '//cdnimg-v2.gamekee.com/x.png', width: 100, height: 100 }]]) });
+  const built = slate.nodes.find(node => node.type === 'table');
+  assert.equal(built.children[1].children[0].colSpan, 2);
+  assert.equal(slate.missingImages.length, 0);
+  assert.ok(JSON.stringify(built).includes('"type":"image"'));
+});
+
 test('公告发布：真实 CookieSource 无 OBS 参数 → COS → type=2 与发布链接', async t => {
   const s = makeServices({ settings: { gamekeeCookieText: 'userToken=token; userUid=42', announcementProxy: 'http://127.0.0.1:7890' } });
   t.after(() => s.db.close());
@@ -41,7 +75,7 @@ test('公告发布：真实 CookieSource 无 OBS 参数 → COS → type=2 与�
       assert.match(body.thumb, /^\/\/cdnimg-v2.gamekee.com/);
       return json({ code: 0, data: { id: 123 } });
     }
-    assert.ok(init.dispatcher);
+    assert.equal(init.dispatcher, undefined); // 国服图片直连，不走代理
     downloaded = true;
     const png = Buffer.alloc(24); png.writeUInt32BE(0x89504e47); png.writeUInt32BE(1, 16); png.writeUInt32BE(1, 20);
     return new Response(png, { headers: { 'content-type': 'image/png' } });
@@ -64,7 +98,8 @@ test('公告源：日服今天边界、未来日期和分类，正文直接取�
 });
 
 test('公告源：国服仅新闻 type=2，关键词优先级和昨天过滤', async () => {
-  const result = await fetchCnAnnouncements({ ...options, fetchImpl: async url => {
+  const result = await fetchCnAnnouncements({ ...options, proxy: 'http://127.0.0.1:7890', fetchImpl: async (url, init) => {
+    assert.equal(init.dispatcher, undefined); // 国服即使配置了代理也直连
     assert.match(url, /type=2$/);
     return json({ data: { rows: ['维护活动', '招募', '情报', '昨天'].map((title, id) => ({ id, title, content: '正文', publishTime: today + (id === 3 ? -1 : 0) })) } });
   } });
