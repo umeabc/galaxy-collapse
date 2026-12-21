@@ -5,45 +5,94 @@ import { CookieJar } from '../cookies.js';
 const CDN_BASE = 'https://cdnimg02.gamekee.com';
 const MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
 
-/** 图片尺寸解析（JPEG/PNG/GIF/WebP），上传前无需再依赖上游元数据。 */
-export function parseImageSize(buffer) {
+const PNG_IHDR = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+const PNG_IEND = Buffer.from('0000000049454e44ae426082', 'hex');
+
+function validPngHeader(buffer) {
+  if (buffer.length < 58 || !buffer.subarray(0, 16).equals(PNG_IHDR) || !buffer.subarray(-12).equals(PNG_IEND)) return false;
+  const bitDepths = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] };
+  return buffer[16] < 128 && buffer[20] < 128 && bitDepths[buffer[25]]?.includes(buffer[24])
+    && buffer[26] === 0 && buffer[27] === 0 && buffer[28] <= 1 && buffer.includes('IDAT', 37);
+}
+
+function validGifHeader(buffer) {
+  if (!['GIF87a', 'GIF89a'].includes(buffer.toString('latin1', 0, 6)) || buffer.at(-1) !== 0x3b) return false;
+  // 跳过逻辑屏幕描述符、全局调色板及扩展块，检查首帧图像描述符。
+  let start = 13 + (buffer[10] & 0x80 ? 6 << (buffer[10] & 7) : 0);
+  while (buffer[start] === 0x21) {
+    start += 2;
+    while (buffer[start]) start += buffer[start] + 1;
+    start++;
+  }
+  return buffer.length >= start + 15 && buffer[start] === 0x2c
+    && buffer.readUInt16LE(start + 5) > 0 && buffer.readUInt16LE(start + 7) > 0;
+}
+
+function validWebpHeader(buffer) {
+  if (buffer.length < 26 || buffer.toString('latin1', 0, 4) !== 'RIFF' || buffer.toString('latin1', 8, 12) !== 'WEBP') return false;
+  const length = buffer.readUInt32LE(16);
+  if (buffer.readUInt32LE(4) !== buffer.length - 8 || length > buffer.length - 20) return false;
+  switch (buffer.toString('latin1', 12, 16)) {
+    case 'VP8 ': return length > 10 && !(buffer[20] & 1) && buffer.readUIntBE(23, 3) === 0x9d012a;
+    case 'VP8L': return length > 5 && buffer[20] === 0x2f && !(buffer[24] & 0xe0);
+    case 'VP8X': return length === 10 && !(buffer.readUInt32LE(20) & ~0x3e)
+      && (buffer.includes('VP8 ', 30) || buffer.includes('VP8L', 30));
+    default: return false;
+  }
+}
+
+/** 公告仅提取尺寸；本地编辑器上传另校验格式结构，不信任文件名或 Content-Type。 */
+export function parseImageSize(buffer, { strict = false } = {}) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
   if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
-    if (buffer.length < 24) return null;
+    if (buffer.length < 24 || (strict && !validPngHeader(buffer))) return null;
     return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20), format: 'png' };
   }
   if (buffer.toString('ascii', 0, 4) === 'GIF8') {
+    if (strict && !validGifHeader(buffer)) return null;
     return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8), format: 'gif' };
   }
   if (buffer[0] === 0xff && buffer[1] === 0xd8) {
+    if (strict && buffer.readUInt16BE(buffer.length - 2) !== 0xffd9) return null;
     let offset = 2;
     while (offset + 9 < buffer.length) {
       if (buffer[offset] !== 0xff) {
+        if (strict) return null;
         offset += 1;
         continue;
       }
       const marker = buffer[offset + 1];
+      if (strict && (!marker || (marker >= 0xd0 && marker <= 0xda))) return null;
       if (marker === 0xff || marker === 0x00) {
         offset += 1;
         continue;
       }
+      const length = buffer.readUInt16BE(offset + 2);
+      if (strict && marker !== 0x01 && (length < 2 || offset + 2 + length > buffer.length)) return null;
       if (
         (marker >= 0xc0 && marker <= 0xc3) ||
         (marker >= 0xc5 && marker <= 0xc7) ||
         (marker >= 0xc9 && marker <= 0xcb) ||
         (marker >= 0xcd && marker <= 0xcf)
       ) {
+        if (strict) {
+          const precision = buffer[offset + 4];
+          const components = buffer[offset + 9];
+          if (precision < 2 || precision > 16 || (marker === 0xc0 && precision !== 8)) return null;
+          if (!components || length !== 8 + 3 * components || !buffer.includes('\xff\xda', offset + 2 + length, 'latin1')) return null;
+        }
         return { width: buffer.readUInt16BE(offset + 7), height: buffer.readUInt16BE(offset + 5), format: 'jpeg' };
       }
       if ((marker >= 0xd0 && marker <= 0xd9) || marker === 0x01) {
         offset += 2;
         continue;
       }
-      offset += 2 + buffer.readUInt16BE(offset + 2);
+      offset += 2 + length;
     }
     return null;
   }
   if (buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') {
+    if (strict && !validWebpHeader(buffer)) return null;
     const chunk = buffer.toString('ascii', 12, 16);
     if (chunk === 'VP8 ' && buffer.length >= 30) {
       return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff, format: 'webp' };
@@ -133,7 +182,11 @@ export class CosUploader {
     try {
       response = await this.fetchImpl(`https://${host}/${key}`, { method: 'PUT', headers: { ...headers, Authorization: authorization }, body: buffer, signal: AbortSignal.timeout(this.timeoutMs) });
     } catch { throw new Error('COS upload network error'); }
-    if (!response.ok) throw new Error(`COS upload failed: HTTP ${response.status}`);
+    if (!response.ok) {
+      const error = new Error(`COS upload failed: HTTP ${response.status}`);
+      error.httpStatus = response.status;
+      throw error;
+    }
     return { key, url: `https://cdnimg-v2.gamekee.com/${key}`, width, height, bytes: buffer.length };
   }
 }
@@ -232,9 +285,9 @@ export class ObsUploader {
       const upstream = String(body).match(/<Code>([A-Za-z0-9_]+)<\/Code>/)?.[1] ?? null;
       const error = new Error(`OBS upload failed: HTTP ${response.status}${upstream ? ` (${upstream})` : ''}`);
       error.code = 'OBS_UPLOAD_FAILED';
+      error.httpStatus = response.status;
       throw error;
     }
     return { key, url: publicUrl(key), objectUrl: `https://${host}/${key}`, width, height, bytes: buffer.length };
   }
 }
-

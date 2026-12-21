@@ -1357,7 +1357,7 @@ details summary:hover { text-decoration: underline; }
   }
   .nav-group { flex: 1 1 0; flex-direction: row; gap: 0; }
   .nav-group:nth-child(1) { flex: 3 1 0; }
-  .nav-group:nth-child(2) { flex: 1 1 0; }
+  .nav-group:nth-child(2) { flex: 3 1 0; }
   .nav-group:nth-child(3) { flex: 2 1 0; }
   .nav-link {
     flex: 1 1 0;
@@ -1437,6 +1437,9 @@ details summary:hover { text-decoration: underline; }
 }
 
 @media (max-width: 640px) {
+  .nav-long { display: none; }
+  .nav-group, .nav-link { min-width: 0; }
+  .nav-link { font-size: clamp(9px, 2.5vw, 10.5px); }
   .topbar { padding: 0 12px; }
   .theme-label { display: none; }
   .theme-switch { width: 32px; padding: 0; justify-content: center; }

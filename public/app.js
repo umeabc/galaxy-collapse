@@ -2,6 +2,10 @@
  * 无构建、原生 ES 模块；保持全部既有 API 与操作语义。
  */
 
+import { mountRemoteEditor } from './remote-editor.js';
+
+let remoteEditor = null;
+let routeVersion = 0;
 const state = {
   route: 'queue',
   appState: null,
@@ -26,13 +30,15 @@ const state = {
   loading: false,
 };
 
-const ROUTES = ['queue', 'drafts', 'announcements', 'manual', 'logs', 'settings'];
+const ROUTES = ['queue', 'drafts', 'announcements', 'manual', 'post', 'atlas', 'logs', 'settings'];
 
 const ROUTE_LABELS = {
   queue: '发布队列',
   drafts: '草稿',
   announcements: '公告',
   manual: '手工加入',
+  post: '帖子编辑器',
+  atlas: '图鉴编辑器',
   logs: '日志',
   settings: '设置',
 };
@@ -133,10 +139,11 @@ function formatInterval(seconds) {
 }
 
 async function api(path, { method = 'GET', body } = {}) {
+  const binary = body instanceof Blob;
   const response = await fetch(path, {
     method,
-    headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: body === undefined ? {} : { 'Content-Type': binary ? 'application/octet-stream' : 'application/json' },
+    body: binary ? body : JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -293,31 +300,44 @@ function renderNav() {
 }
 
 async function loadRoute(quiet = false) {
+  if (remoteEditor && state.route === currentRoute()) return;
+  const version = ++routeVersion;
   state.route = currentRoute();
   renderNav();
   try {
-    if (state.route === 'queue') {
+    if (state.route === 'atlas' || state.route === 'post') {
+      await Promise.all([loadState(), state.route === 'post' ? loadPublications() : null]);
+      if (version !== routeVersion) return;
+      remoteEditor = mountRemoteEditor($('#view'), { kind: state.route, api, esc, toast, publications: state.publications, alias: state.appState.publish.alias });
+    } else if (state.route === 'queue') {
       await Promise.all([loadState(), loadQueue(), loadPublications()]);
+      if (version !== routeVersion) return;
       renderQueue();
     } else if (state.route === 'drafts') {
       await Promise.all([loadState(), loadDrafts()]);
+      if (version !== routeVersion) return;
       renderDrafts();
     } else if (state.route === 'logs') {
       await Promise.all([loadState().catch(() => {}), loadLogs()]);
+      if (version !== routeVersion) return;
       renderLogs();
     } else if (state.route === 'announcements') {
       await loadState();
+      if (version !== routeVersion) return;
       await renderAnnouncements();
     } else if (state.route === 'settings') {
       await Promise.all([loadState(), loadSettings(), loadSubscriptions()]);
+      if (version !== routeVersion) return;
       state.settingsDirty = false;
       renderSettings();
     } else {
       await loadState();
+      if (version !== routeVersion) return;
       renderManual();
     }
     renderStatusChips();
   } catch (error) {
+    if (version !== routeVersion) return;
     if (!quiet) toast(error.message, 'error');
     $('#view').innerHTML = `<div class="notice danger">加载失败：${esc(error.message)}</div>`;
   }
@@ -491,7 +511,8 @@ function renderQueue() {
       <td>
         <div class="actions">
           ${href ? `<a class="btn sm" href="${href}" target="_blank" rel="noopener">打开</a>` : ''}
-          <button class="btn sm" type="button" data-action="draft-edit" data-id="${pub.draft_id}">编辑</button>
+          <a class="btn sm" href="#/post?id=${encodeURIComponent(pub.content_id)}">编辑原帖</a>
+          <button class="btn sm" type="button" data-action="draft-edit" data-id="${pub.draft_id}">编辑草稿</button>
           <button class="btn sm" type="button" data-action="publication-update" data-id="${pub.id}" data-content-id="${esc(pub.content_id)}">覆盖更新</button>
         </div>
       </td>
@@ -692,6 +713,7 @@ function renderDrafts() {
 
 async function renderAnnouncements() {
   const data = await api('/api/announcements');
+  if (state.route !== 'announcements') return;
   const schedule = data.schedule || {};
   const nextText = schedule.autoSync
     ? (schedule.nextSyncAt && schedule.nextSyncAt > Date.now() ? fmtTime(schedule.nextSyncAt) : '等待抓取')
@@ -777,7 +799,7 @@ function renderLogs() {
     ['warn', 'WARN'],
     ['error', 'ERROR'],
   ];
-  const scopes = ['', 'system', 'sync', 'review', 'publish', 'queue', 'http', 'auth'];
+  const scopes = ['', 'system', 'sync', 'review', 'publish', 'editor', 'queue', 'http', 'auth'];
 
   const tabsHtml = levels.map(([value, label]) => `
     <button class="tab-btn ${state.logLevel === value ? 'active' : ''}" type="button" data-log-level="${value}">${label}</button>
@@ -1417,7 +1439,7 @@ async function handleAction(button) {
       return;
     case 'publication-update': {
       const contentId = button.dataset.contentId || '';
-      if (!window.confirm(`将把对应草稿当前内容覆盖更新到 GameKee #${contentId}，确认？`)) return;
+      if (!window.confirm(`将用本地草稿全量覆盖 GameKee #${contentId}。在原站或“帖子编辑器”中直接做的修改不会同步到草稿，可能被覆盖。确认继续？`)) return;
       setBusy(true);
       try {
         await api(`/api/publications/${id}/update`, { method: 'POST', body: {} });
@@ -1867,7 +1889,16 @@ async function saveSettings() {
 
 // ------------------------------------------------------------------ boot
 
-window.addEventListener('hashchange', () => {
+window.addEventListener('beforeunload', e => {
+  if (remoteEditor?.dirty()) { e.preventDefault(); e.returnValue = ''; }
+});
+window.addEventListener('hashchange', event => {
+  if (remoteEditor?.dirty() && !confirm('有未保存的修改或正在进行的请求，确定离开编辑器？')) {
+    history.replaceState(null, '', event.oldURL);
+    return;
+  }
+  if (remoteEditor) $('#view').replaceChildren();
+  remoteEditor = null;
   closeModal(true);
   loadRoute().catch(error => toast(error.message, 'error'));
 });

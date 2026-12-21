@@ -1,6 +1,7 @@
 import express from 'express';
 import { AppError, truncate } from './util.js';
 import { GamekeeClient } from './gamekee/client.js';
+import { parseImageSize } from './gamekee/obs.js';
 import { BiliClient } from './bili/client.js';
 import { paragraphsToBlocks } from './bili/page.js';
 import { materializeDraft } from './services/sync.js';
@@ -82,7 +83,7 @@ export async function fetchManualSource({ input, kind = 'auto', bili }) {
   };
 }
 
-export function createApiRouter({ store, settings, log, review, publish, queue, sync, announcements, config }) {
+export function createApiRouter({ store, settings, log, review, publish, editor, queue, sync, announcements, config }) {
   const router = express.Router();
 
   router.get('/health', (req, res) => res.json({ status: 'ok', time: Date.now() }));
@@ -116,11 +117,12 @@ export function createApiRouter({ store, settings, log, review, publish, queue, 
       throw new AppError('图片地址不合法', { code: 'INVALID_INPUT', status: 400 });
     }
     const host = target.hostname.toLowerCase();
-    const announcementDraft = store.listAnnouncementDrafts({ limit: 200 }).find(draft => imagesFromMarkdown(draft.markdown).includes(target.href));
+    const gamekeeImage = /^cdnimg[\w-]*\.gamekee\.com$/.test(host);
+    const announcementDraft = !gamekeeImage && store.listAnnouncementDrafts({ limit: 200 }).find(draft => imagesFromMarkdown(draft.markdown).includes(target.href));
     const announcementImage = Boolean(announcementDraft);
     const cnAnnouncementImage = announcementImage && String(announcementDraft.source_key || '').startsWith('announcement:cn:');
     const allowed = announcementImage || ['hdslb.com', 'bilibili.com', 'gamekee.com'].some(domain => host === domain || host.endsWith(`.${domain}`));
-    if (!/^https?:$/.test(target.protocol) || !allowed) {
+    if (!/^https?:$/.test(target.protocol) || target.username || target.password || target.port || !allowed) {
       throw new AppError('不允许代理该域名的图片', { code: 'IMAGE_HOST_NOT_ALLOWED', status: 403 });
     }
     let upstream;
@@ -137,7 +139,7 @@ export function createApiRouter({ store, settings, log, review, publish, queue, 
     } catch {
       throw new AppError('图片代理请求失败', { code: 'IMAGE_PROXY_FAILED', status: 502 });
     }
-    // 跟随重定向后再次校验最终域名，避免被白名单站点重定向到内网。
+    // 禁止跳转，并校验代理返回的最终域名。
     try {
       const finalHost = new URL(upstream.url || target).hostname.toLowerCase();
       const finalAllowed = (announcementImage && finalHost === host) || ['hdslb.com', 'bilibili.com', 'gamekee.com'].some(domain => finalHost === domain || finalHost.endsWith(`.${domain}`));
@@ -145,15 +147,30 @@ export function createApiRouter({ store, settings, log, review, publish, queue, 
     } catch {
       throw new AppError('图片重定向到不允许的域名', { code: 'IMAGE_HOST_NOT_ALLOWED', status: 403 });
     }
-    const type = String(upstream.headers.get('content-type') || '');
-    if (!upstream.ok || (type && !type.startsWith('image/'))) {
+    let type = String(upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    // 一些 GameKee 旧 WebP 返回 binary/octet-stream。只对实际图片头放行，不转发任意二进制。
+    const binary = !type || (gamekeeImage && ['binary/octet-stream', 'application/octet-stream'].includes(type));
+    if (!upstream.ok || (!binary && !/^image\/(?:jpeg|jpg|png|gif|webp|avif|bmp|apng|x-icon)$/.test(type))) {
       throw new AppError('上游未返回图片', { code: 'IMAGE_PROXY_FAILED', status: 502 });
     }
-    const buffer = Buffer.from(await upstream.arrayBuffer());
-    if (buffer.length > 15 * 1024 * 1024) {
-      throw new AppError('图片过大', { code: 'IMAGE_TOO_LARGE', status: 413 });
+    const maxBytes = (gamekeeImage ? 30 : 15) * 1024 * 1024;
+    const tooLarge = () => new AppError('图片过大', { code: 'IMAGE_TOO_LARGE', status: 413 });
+    if (Number(upstream.headers.get('content-length')) > maxBytes) throw tooLarge();
+    const parts = [];
+    let bytes = 0;
+    for await (const part of upstream.body) {
+      bytes += part.length;
+      if (bytes > maxBytes) throw tooLarge();
+      parts.push(part);
     }
-    res.setHeader('Content-Type', type || 'image/jpeg');
+    const buffer = Buffer.concat(parts);
+    if (binary) {
+      const parsed = parseImageSize(buffer, { strict: true });
+      if (!parsed?.width || !parsed.height) throw new AppError('无法识别图片格式', { code: 'IMAGE_PROXY_FAILED', status: 502 });
+      type = `image/${parsed.format}`;
+    }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', type);
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.send(buffer);
   }));
@@ -523,7 +540,19 @@ export function createApiRouter({ store, settings, log, review, publish, queue, 
     res.status(201).json({ draft: store.getDraft(draft.id) });
   }));
 
-  // ------------------------------------------------------------- publications / 修改已有帖子（预留）
+  // ------------------------------------------------------------- GameKee 原位编辑
+  router.post('/gamekee/editor/open', wrap(async (req, res) => {
+    res.set('Cache-Control', 'no-store').json(await editor.open(req.body));
+  }));
+  router.post('/gamekee/editor/image', express.raw({ type: ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/octet-stream'], limit: '30mb' }), wrap(async (req, res) => {
+    res.json(await publish.uploadEditorImage(req.body));
+  }));
+  router.post('/gamekee/editor/:id/save', wrap(async (req, res) => {
+    if (!req.is('application/json')) throw new AppError('请使用 JSON 提交修改', { status: 415 });
+    res.set('Cache-Control', 'no-store').json(await editor.save(req.params.id, req.body));
+  }));
+
+  // ------------------------------------------------------------- publications / 修改已有帖子
 
   router.get('/publications', wrap(async (req, res) => {
     res.json({ items: store.listPublications({ limit: req.query.limit ? Number(req.query.limit) : 100 }) });

@@ -38,6 +38,7 @@ export class PublishService {
       gameId: snapshot.gamekeeGameId,
       alias: snapshot.gamekeeAlias,
       timeoutMs: config.publishTimeoutMs,
+      fetchImpl: this.fetchImpl,
     }));
   }
 
@@ -74,6 +75,52 @@ export class PublishService {
     return buffer;
   }
 
+  async createImageUploader(gamekee) {
+    const credentials = gamekee.cookieStore.getObsCredentials?.() ? null : await gamekee.getUploadCredentials();
+    const options = { fetchImpl: this.fetchImpl, timeoutMs: this.config.publishTimeoutMs };
+    if (credentials?.provider === 'cos') return new CosUploader({ ...options, credentials });
+    const uploader = new ObsUploader({ ...options, cookieStore: gamekee.cookieStore });
+    if (credentials?.provider === 'obs') {
+      uploader.override = { ...credentials, server: credentials.server || credentials.end_point || credentials.bucket_end_point };
+    }
+    return uploader;
+  }
+
+  /** 编辑器本地图片直接上传，既不下载也不写公告的来源地址缓存。 */
+  async uploadEditorImage(buffer) {
+    if (!Buffer.isBuffer(buffer) || !buffer.length) {
+      throw new AppError('请选择要上传的图片', { code: 'IMAGE_REQUIRED', status: 400 });
+    }
+    if (buffer.length > MAX_IMAGE_BYTES) {
+      throw new AppError('单张图片不能超过 30 MiB', { code: 'IMAGE_TOO_LARGE', status: 413 });
+    }
+    const size = parseImageSize(buffer, { strict: true });
+    if (!size?.width || !size.height) {
+      throw new AppError('请上传有效的 PNG、JPG、GIF 或 WebP 图片', { code: 'IMAGE_UNSUPPORTED', status: 415 });
+    }
+
+    const gamekee = this.gamekeeFactory(this.settings.getSnapshot());
+    const status = gamekee.cookieStatus();
+    const uid = gamekee.cookieStore.get('www.gamekee.com', 'userUid');
+    if (!status.hasUserToken || status.error === 'TOKEN_EXPIRED' || !uid) {
+      throw new AppError('请先在设置中更新 GameKee 登录 Cookie', { code: 'AUTH_REQUIRED', status: 401 });
+    }
+
+    try {
+      const uploader = await this.createImageUploader(gamekee);
+      const { width, height, format } = size;
+      const ext = format === 'jpeg' ? 'jpg' : format;
+      const { url, bytes } = await uploader.upload(buffer, { uid, ext, width, height });
+      return { url, src: editorCdnUrl(url), width, height, bytes };
+    } catch (error) {
+      // 不透传上游报文、临时凭证或对象存储地址。
+      if (error?.code === 'AUTH_REQUIRED' || [401, 403].includes(error?.httpStatus)) {
+        throw new AppError('图片上传授权失败，请更新 GameKee 登录 Cookie', { code: 'AUTH_REQUIRED', status: 401 });
+      }
+      throw new AppError('图片上传失败，请稍后重试', { code: 'IMAGE_UPLOAD_FAILED', status: 502 });
+    }
+  }
+
   /** @returns {Promise<{map: Map<string,{cdnUrl:string,width:number,height:number}>, skipped: string[]}>} */
   async ensureMedia(urls, gamekee, proxy = '') {
     const map = new Map();
@@ -81,14 +128,7 @@ export class PublishService {
     if (!urls.length) return { map, skipped };
     const uid = gamekee.cookieStore.get('www.gamekee.com', 'userUid');
     if (!uid) throw new AppError('GameKee cookie 缺少 userUid', { code: 'AUTH_REQUIRED', status: 401 });
-
-    const credentials = gamekee.cookieStore.getObsCredentials?.() ? null : await gamekee.getUploadCredentials();
-    const uploader = credentials?.provider === 'cos' ? new CosUploader({ credentials, fetchImpl: this.fetchImpl, timeoutMs: this.config.publishTimeoutMs }) : new ObsUploader({
-      cookieStore: gamekee.cookieStore,
-      timeoutMs: this.config.publishTimeoutMs,
-      fetchImpl: this.fetchImpl,
-    });
-    if (credentials?.provider === 'obs') uploader.override = credentials;
+    const uploader = await this.createImageUploader(gamekee);
 
     const resolved = await mapLimit(urls, 2, async url => {
       try {

@@ -77,18 +77,17 @@ export class GamekeeClient {
     return this.cookieStore.sessionInfo('www.gamekee.com');
   }
 
-  _headers(extra = {}) {
+  _headers(extra = {}, publicRead = false) {
     const domain = 'www.gamekee.com';
     const cookie = this.cookieStore.headerFor(domain);
     const token = this.cookieStore.get(domain, 'userToken');
-    if (!cookie || !token) {
+    if (!publicRead && (!cookie || !token)) {
       throw new GamekeeError('AUTH_REQUIRED: GameKee cookie/token missing', { code: 'AUTH_REQUIRED', status: 401 });
     }
     const headers = {
-      Cookie: cookie,
+      ...(cookie && token ? { Cookie: cookie, 'Access-Token': token } : {}),
       'User-Agent': this.userAgent,
       Accept: 'application/json, text/plain, */*',
-      'Access-Token': token,
       'game-id': this.gameId,
       'game-alias': this.alias,
       'device-num': '1',
@@ -102,7 +101,7 @@ export class GamekeeClient {
     return headers;
   }
 
-  async _request(method, path, { body = null, query = null } = {}) {
+  async _request(method, path, { body = null, query = null, publicRead = false } = {}) {
     let url = `${this.baseUrl}${path}`;
     if (query) {
       const qs = new URLSearchParams();
@@ -110,9 +109,9 @@ export class GamekeeClient {
       const suffix = qs.toString();
       if (suffix) url += `?${suffix}`;
     }
-    const headers = this._headers(body !== null ? { 'Content-Type': 'application/json;charset=utf-8' } : {});
+    const headers = this._headers(body !== null ? { 'Content-Type': 'application/json;charset=utf-8' } : {}, publicRead && method === 'GET');
     const secrets = [headers.Cookie, headers['Access-Token']].filter(Boolean);
-    for (const pair of headers.Cookie.split(';')) {
+    for (const pair of (headers.Cookie || '').split(';')) {
       const trimmed = pair.trim();
       if (trimmed) secrets.push(trimmed);
     }
@@ -129,6 +128,7 @@ export class GamekeeClient {
         method,
         headers,
         body: body !== null ? JSON.stringify(body) : undefined,
+        redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch {
@@ -170,9 +170,45 @@ export class GamekeeClient {
   }
 
   /** 文章详情（回读校验；content 可能走 content_cdn）。 */
-  async getArticle(id) {
-    const response = await this._request('GET', `/v1/content/detail/${Number(id)}`);
+  async getArticle(id, { publicRead = false } = {}) {
+    const response = await this._request('GET', `/v1/content/detail/${Number(id)}`, { publicRead });
     return response.data;
+  }
+
+  async getAtlasBindings() {
+    const response = await this._request('GET', '/v1/entryBind/map', { query: { type: 3 }, publicRead: true });
+    return response.data;
+  }
+
+  /** 详情只有正文指针时，单独请求公开 CDN，绝不向 CDN 带登录头或跟随跳转。 */
+  async readEditorBody(detail) {
+    const inline = Number(detail.editor_type) === 0 ? detail.content : detail.content_json;
+    if (inline) return inline;
+    const invalid = () => new GamekeeError('GameKee 正文不可用，请重新读取，未覆盖远端内容', { code: 'EDITOR_CONTENT_UNAVAILABLE' });
+    let url;
+    try {
+      url = new URL(detail.content_cdn, this.baseUrl);
+    } catch { throw invalid(); }
+    if (url.origin !== 'https://api-cdn.gamekee.com' || url.username || url.password ||
+        url.pathname !== `/wiki2.0/pro/${this.gameId}/content/${detail.id}.json` ||
+        (detail.version && url.searchParams.get('v') !== String(detail.version))) throw invalid();
+    try {
+      const response = await this.fetchImpl(url.href, {
+        headers: { 'User-Agent': this.userAgent, Referer: 'https://www.gamekee.com/', Origin: 'https://www.gamekee.com', Accept: 'application/json, text/plain, */*' },
+        signal: AbortSignal.timeout(this.timeoutMs), redirect: 'error',
+      });
+      if (!response.ok) throw invalid();
+      const buffers = [];
+      let bytes = 0;
+      for await (const chunk of response.body) {
+        bytes += chunk.length;
+        if (bytes > 16 * 1024 * 1024) throw invalid();
+        buffers.push(chunk);
+      }
+      const data = JSON.parse(Buffer.concat(buffers).toString('utf8'));
+      if (!data?.content || (data.editor_type != null && Number(data.editor_type) !== Number(detail.editor_type))) throw invalid();
+      return data.content;
+    } catch { throw invalid(); }
   }
 
   /** 删除文章（仅用于对账/回滚，需显式调用）。 */

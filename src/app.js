@@ -7,6 +7,7 @@ import { createStore } from './store.js';
 import { SettingsService } from './services/settings.js';
 import { ReviewService } from './services/review.js';
 import { PublishService } from './services/publish.js';
+import { EditorService } from './services/editor.js';
 import { QueueService } from './services/queue.js';
 import { SyncService, migrateLegacySubscription } from './services/sync.js';
 import { BiliClient } from './bili/client.js';
@@ -21,6 +22,7 @@ export function buildServices({ config: cfg = config } = {}) {
   const biliFactory = snapshot => new BiliClient({ cookieFile: snapshot.biliCookieFile, timeoutMs: 20000 });
   const review = new ReviewService({ store, settings, log });
   const publish = new PublishService({ store, settings, log, config: cfg });
+  const editor = new EditorService({ store, settings, log, publish });
   const queue = new QueueService({ store, settings, log, publish });
   review.onApproved = draftId => {
     if (settings.getSnapshot().autoPublish) queue.enqueue(draftId);
@@ -28,15 +30,13 @@ export function buildServices({ config: cfg = config } = {}) {
   const sync = new SyncService({ store, settings, review, log, biliFactory, config: cfg });
   const announcements = new AnnouncementService({ store, settings, log, queue });
   migrateLegacySubscription({ store, settings, log });
-  return { db, log, store, settings, review, publish, queue, sync, announcements, biliFactory };
+  return { db, log, store, settings, review, publish, editor, queue, sync, announcements, biliFactory };
 }
 
 export function createApp({ config: cfg = config, startWorker = true } = {}) {
   const services = buildServices({ config: cfg });
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '2mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
   // 同源白名单：状态变更请求只允许同 host 或显式配置的来源。
   app.use((req, res, next) => {
@@ -61,6 +61,9 @@ export function createApp({ config: cfg = config, startWorker = true } = {}) {
     return next();
   });
 
+  app.use('/api/gamekee/editor/:id/save', express.json({ limit: '16mb' }));
+  app.use(express.json({ limit: '2mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '2mb' }));
   app.use('/api', createApiRouter({ ...services, config: cfg }));
   app.use(express.static(join(cfg.root, 'public')));
 
